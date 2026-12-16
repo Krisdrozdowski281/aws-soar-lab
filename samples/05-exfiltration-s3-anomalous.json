@@ -1,0 +1,80 @@
+{
+  "version": "0",
+  "id": "e1f2a3b4-05e1-4c5d-8e9f-05e1a3c6f8b0",
+  "detail-type": "GuardDuty Finding",
+  "source": "aws.guardduty",
+  "account": "111122223333",
+  "time": "2026-12-14T21:55:42.000Z",
+  "region": "eu-west-2",
+  "resources": [],
+  "detail": {
+    "schemaVersion": "2.0",
+    "accountId": "111122223333",
+    "region": "eu-west-2",
+    "partition": "aws",
+    "id": "05e1a3c6f8b0d2e4a6c8f0b2d4e5a7c9",
+    "arn": "arn:aws:guardduty:eu-west-2:111122223333:detector/12abc34d567e8fa901bc2d34e56789f0/finding/05e1a3c6f8b0d2e4a6c8f0b2d4e5a7c9",
+    "type": "Exfiltration:S3/AnomalousBehavior",
+    "resource": {
+      "resourceType": "AccessKey",
+      "accessKeyDetails": {
+        "accessKeyId": "AKIAIOSFODNN7EXAMPLE",
+        "principalId": "AIDACKCEVSQ6C2EXAMPLE",
+        "userType": "IAMUser",
+        "userName": "ci-deploy"
+      },
+      "s3BucketDetails": [
+        {
+          "name": "soar-lab-customer-exports",
+          "type": "Destination",
+          "arn": "arn:aws:s3:::soar-lab-customer-exports"
+        }
+      ]
+    },
+    "service": {
+      "serviceName": "guardduty",
+      "detectorId": "12abc34d567e8fa901bc2d34e56789f0",
+      "action": {
+        "actionType": "AWS_API_CALL",
+        "awsApiCallAction": {
+          "api": "GetObject",
+          "serviceName": "s3.amazonaws.com",
+          "callerType": "Remote IP",
+          "remoteIpDetails": {
+            "ipAddressV4": "198.51.100.23",
+            "organization": {
+              "asn": "64496",
+              "asnOrg": "Example Cloud",
+              "isp": "Example Cloud",
+              "org": "Example Cloud"
+            },
+            "country": {
+              "countryName": "China"
+            },
+            "city": {
+              "cityName": "Unknown"
+            },
+            "geoLocation": {
+              "lat": 0,
+              "lon": 0
+            }
+          }
+        }
+      },
+      "resourceRole": "TARGET",
+      "additionalInfo": {
+        "value": "{}",
+        "type": "default"
+      },
+      "eventFirstSeen": "2026-12-14T21:40:11.000Z",
+      "eventLastSeen": "2026-12-14T21:55:42.000Z",
+      "archived": false,
+      "count": 4812
+    },
+    "severity": 8,
+    "createdAt": "2026-12-14T21:40:11.000Z",
+    "updatedAt": "2026-12-14T21:55:42.000Z",
+    "title": "User ci-deploy is anomalously invoking S3 APIs commonly used in exfiltration.",
+    "description": "APIs commonly used in Exfiltration tactics were invoked by user IAMUser : ci-deploy under unusual circumstances. GetObject was called 4,812 times from 198.51.100.23."
+  }
+}

@@ -1,0 +1,470 @@
+{
+  "name": "Drozz 0 · Claude Gateway",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## 0 · Claude Gateway (every Claude call goes through here)\nCalled by workflows 1, 2a, 3, 4, 5 and 9 with an **Execute Workflow** node (mode: once per item).\n\n**Input:** `task`, `tier` (`bulk` → Haiku 5.5, `write` → Sonnet 5.5), `body` (Messages API body with a json_schema), optional `mock`.\n**Output:** an Anthropic-shaped answer (`content[0].text` = strict JSON) plus `_gateway` {mode, model, cost_usd, error}.\n\n**Modes** (set `CLAUDE_MODE` in `.env`): `auto` = live once `ANTHROPIC_API_KEY` is set, mock before · `mock` · `live` · `off`.\n\n**Budget guard:** usage is kept in `data/claude-usage.json`. Calls stop at `CLAUDE_HARD_STOP_USD` (default $90 of $100), Slack alert at 50% and 80%, max `CLAUDE_MAX_CALLS_PER_DAY` calls a day.\n\nPublish (activate) this workflow once; you never run it yourself.",
+        "height": 460,
+        "width": 480
+      },
+      "id": "df69262a-80e2-4937-b8df-6acdfbbcf9b8",
+      "name": "README",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        -360
+      ]
+    },
+    {
+      "parameters": {
+        "inputSource": "passthrough"
+      },
+      "id": "c821a5ec-496a-4937-86b6-39a29a63a472",
+      "name": "When called",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "fileSelector": "/home/node/.n8n-files/claude-usage.json",
+        "options": {}
+      },
+      "id": "446000c5-5cb8-4a5b-812d-5333234cb165",
+      "name": "Read usage",
+      "type": "n8n-nodes-base.readWriteFile",
+      "typeVersion": 1,
+      "position": [
+        220,
+        0
+      ],
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "operation": "fromJson",
+        "options": {}
+      },
+      "id": "f63500e5-96bc-4146-9e24-53e76358085b",
+      "name": "Parse usage",
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1,
+      "position": [
+        440,
+        0
+      ],
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// CLAUDE GATEWAY · plan the call (budget guard + model routing + mock/live switch)\n// Settings come from .env (docker compose). Defaults are used if a value is missing.\nconst E = (k, d) => { try { const v = $env[k]; return (v === undefined || v === '') ? d : v; } catch (e) { return d; } };\nconst MODE      = String(E('CLAUDE_MODE', 'auto')).toLowerCase();   // auto | mock | live | off\nconst KEY       = String(E('ANTHROPIC_API_KEY', ''));\nconst MODEL     = { bulk: E('CLAUDE_MODEL_BULK', 'claude-haiku-5-5'), write: E('CLAUDE_MODEL_WRITE', 'claude-sonnet-5-5') };\nconst CAP       = Number(E('CLAUDE_MONTHLY_BUDGET_USD', 100));\nconst HARD_STOP = Number(E('CLAUDE_HARD_STOP_USD', 90));\nconst DAY_CALLS = Number(E('CLAUDE_MAX_CALLS_PER_DAY', 300));\n// USD per 1M tokens [input, output]. Check https://platform.claude.com/docs/en/about-claude/pricing\nconst PRICE = { 'claude-haiku-5-5': [0.10, 0.50], 'claude-sonnet-5-5': [2, 10], 'claude-opus-5-5': [4, 20] };\n\nconst now = new Date();\nconst month = now.toISOString().slice(0, 7), day = now.toISOString().slice(0, 10);\nlet u = {};\ntry { const raw = $('Parse usage').first().json; u = raw.data ?? raw; if (Array.isArray(u)) u = u[0] || {}; } catch (e) { u = {}; }\nif (!u || typeof u !== \"object\" || typeof u.error === \"string\") u = {};\nif (u.month !== month) u = { month, spent_usd: 0, calls: 0, mock_calls: 0, blocked_calls: 0, by_task: {}, by_model: {}, alerts_sent: [], recent: [] };\nif (u.day !== day) { u.day = day; u.day_calls = 0; }\n\nconst hasKey = KEY.startsWith('sk-ant-');\nlet route = MODE === 'off' ? 'off' : MODE === 'mock' ? 'mock' : hasKey ? 'live' : 'mock';\nlet note = MODE === 'auto' && !hasKey ? 'no API key yet: mock answer' : '';\n\nconst reqs = $('When called').all().map((it, i) => {\n  const r = it.json || {};\n  const tier = r.tier === 'bulk' ? 'bulk' : 'write';\n  const b = JSON.parse(JSON.stringify(r.body || {}));\n  if (!b.messages) b.messages = [{ role: 'user', content: String(r.user || r.prompt || '') }];\n  if (!b.system && r.system) b.system = r.system;\n  b.model = r.model_override || MODEL[tier];\n  b.max_tokens = Math.max(Number(b.max_tokens || r.max_tokens || 0), tier === 'bulk' ? 2000 : 3000);\n  b.output_config = b.output_config || {};\n  if (!b.output_config.effort) b.output_config.effort = 'low';\n  if (!b.output_config.format && r.schema) b.output_config.format = { type: 'json_schema', schema: r.schema };\n  delete b.temperature; delete b.top_p; delete b.top_k; delete b.thinking;\n  // Server-side fallback exists for Sonnet/Opus, not Haiku.\n  if (/haiku/.test(b.model)) delete b.fallbacks; else if (b.fallbacks === undefined) b.fallbacks = 'default';\n  const p = PRICE[b.model] || [4, 20];\n  const estIn = Math.ceil(JSON.stringify(b).length / 3.5);\n  const est = (estIn * p[0] + b.max_tokens * p[1]) / 1e6;   // worst case: every max token used\n  return { i, task: String(r.task || 'unnamed'), tier, body: b, est, mock: r.mock };\n});\n\nif (reqs.length && $('When called').all().every(it => it.json && it.json.skip)) { route = 'skip'; note = 'nothing to ask'; }\nconst batchEst = reqs.reduce((a, r) => a + (route === 'live' ? r.est : 0), 0);\nif (route === 'live' && (u.spent_usd || 0) + batchEst > HARD_STOP) { route = 'blocked'; note = `budget guard: $${(u.spent_usd||0).toFixed(2)} spent of $${CAP} this month, hard stop at $${HARD_STOP}`; }\nif (route === 'live' && (u.day_calls || 0) + reqs.length > DAY_CALLS) { route = 'blocked'; note = `daily call cap reached (${DAY_CALLS} calls). Raise CLAUDE_MAX_CALLS_PER_DAY in .env if this is expected`; }\nif (route === 'off') note = 'CLAUDE_MODE=off in .env';\n\nreturn reqs.map(r => ({ json: { route, note, task: r.task, tier: r.tier, model: r.body.model, est_usd: r.est,\n  body: r.body, beta: r.body.fallbacks ? 'server-side-fallback-2026-07-01' : '', mock: r.mock ?? null, usage_before: u } }));\n"
+      },
+      "id": "bc3b8ebd-f813-4b48-b716-ceefaea75797",
+      "name": "Plan call",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "319f1ba3-9967-4fbb-b776-04c907c3be3d",
+              "leftValue": "={{ $json.route }}",
+              "rightValue": "live",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "ba649017-3719-4bf4-9a6f-7027a9b52f02",
+      "name": "Live?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        880,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ ($env.ANTHROPIC_BASE_URL || 'https://api.anthropic.com') + '/v1/messages' }}",
+        "sendHeaders": true,
+        "specifyHeaders": "json",
+        "jsonHeaders": "={{ JSON.stringify(Object.assign({ 'x-api-key': $env.ANTHROPIC_API_KEY, 'anthropic-version': $env.ANTHROPIC_VERSION || '2023-06-01', 'content-type': 'application/json' }, $json.beta ? { 'anthropic-beta': $json.beta } : {})) }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}",
+        "options": {
+          "timeout": 180000
+        }
+      },
+      "id": "c3a389fe-60fc-4596-8957-b91ec1c8c7fc",
+      "name": "Call Claude API",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1100,
+        -120
+      ],
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {
+        "jsCode": "// CLAUDE GATEWAY · read the live answer, check the JSON, work out the real cost\nconst PRICE = { 'claude-haiku-5-5': [0.10, 0.50], 'claude-sonnet-5-5': [2, 10], 'claude-opus-5-5': [4, 20] };\nconst plans = $('Plan call').all().filter(p => p.json.route === 'live');\nreturn $input.all().map((it, i) => {\n  const plan = (plans[i] || plans[0]).json;\n  const r = it.json || {};\n  const usage = r.usage || {};\n  const model = r.model || plan.model;\n  const p = PRICE[model] || PRICE[plan.model] || [4, 20];\n  const inTok = (usage.input_tokens || 0) + (usage.cache_creation_input_tokens || 0) * 1.25 + (usage.cache_read_input_tokens || 0) * 0.1;\n  const cost = (inTok * p[0] + (usage.output_tokens || 0) * p[1]) / 1e6;\n  let error = null, text = '';\n  if (r.error) error = 'api_error: ' + (r.error.message || r.error.description || JSON.stringify(r.error)).slice(0, 300);\n  else if (r.stop_reason === 'refusal') error = 'refusal';\n  else if (r.stop_reason === 'max_tokens') error = 'max_tokens: answer cut off, raise max_tokens';\n  else {\n    text = ((r.content || []).find(b => b.type === 'text') || {}).text || '';\n    const schema = plan.body.output_config && plan.body.output_config.format && plan.body.output_config.format.schema;\n    if (schema) {\n      try {\n        const obj = JSON.parse(text);\n        for (const k of (schema.required || [])) if (!(k in obj)) throw new Error('missing field ' + k);\n        for (const [k, s] of Object.entries(schema.properties || {}))\n          if (s.enum && k in obj && !s.enum.includes(obj[k])) throw new Error('bad value for ' + k);\n      } catch (e) { error = 'bad_json: ' + e.message; }\n    }\n  }\n  return { json: {\n    id: r.id || null, type: 'message', model, stop_reason: error ? (r.stop_reason === 'refusal' ? 'refusal' : 'gateway_error') : r.stop_reason,\n    content: error && r.stop_reason !== 'refusal' ? [] : (r.content || []).filter(b => b.type === 'text'),\n    usage,\n    _gateway: { ok: !error, mode: 'live', task: plan.task, tier: plan.tier, model, cost_usd: Number(cost.toFixed(6)), error, note: '' }\n  } };\n});\n"
+      },
+      "id": "12d93763-6185-423a-819a-e87f5619ebf0",
+      "name": "Read live answer",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1320,
+        -120
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// CLAUDE GATEWAY · mock answer (no key yet, CLAUDE_MODE=mock) or blocked (budget guard / off)\nfunction sample(s, key) {\n  if (!s || typeof s !== 'object') return '[mock] ' + key;\n  if (s.enum) return s.enum[0];\n  switch (s.type) {\n    case 'object': { const o = {}; for (const [k, v] of Object.entries(s.properties || {})) o[k] = sample(v, k); return o; }\n    case 'array': return [sample(s.items, key)];\n    case 'number': case 'integer': return Math.max(Number(s.minimum ?? 0), 5);\n    case 'boolean': return false;\n    default: return '[mock] ' + key;\n  }\n}\nreturn $input.all().map(it => {\n  const p = it.json;\n  if (p.route === 'mock') {\n    const schema = p.body.output_config && p.body.output_config.format && p.body.output_config.format.schema;\n    const answer = p.mock ?? (schema ? sample(schema, 'answer') : '[mock] answer for ' + p.task);\n    const text = typeof answer === 'string' && !schema ? answer : JSON.stringify(answer);\n    return { json: { id: 'mock_' + Date.now(), type: 'message', model: p.model, stop_reason: 'end_turn',\n      content: [{ type: 'text', text }], usage: { input_tokens: 0, output_tokens: 0 },\n      _gateway: { ok: true, mode: 'mock', task: p.task, tier: p.tier, model: p.model, cost_usd: 0, error: null, note: p.note } } };\n  }\n  if (p.route === 'skip') return { json: { id: null, type: 'message', model: p.model, stop_reason: 'skipped', content: [], usage: {},\n    _gateway: { ok: true, mode: 'skip', task: p.task, tier: p.tier, model: p.model, cost_usd: 0, error: null, note: p.note } } };\n  return { json: { id: null, type: 'message', model: p.model, stop_reason: 'gateway_blocked', content: [], usage: {},\n    _gateway: { ok: false, mode: p.route, task: p.task, tier: p.tier, model: p.model, cost_usd: 0, error: p.note, note: p.note } } };\n});\n"
+      },
+      "id": "4fefafeb-d243-411f-941f-289ac06aeb70",
+      "name": "Mock or blocked answer",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        120
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// CLAUDE GATEWAY · add this call to the monthly usage file and decide if Slack needs an alert\nconst E = (k, d) => { try { const v = $env[k]; return (v === undefined || v === '') ? d : v; } catch (e) { return d; } };\nconst CAP = Number(E('CLAUDE_MONTHLY_BUDGET_USD', 100));\nconst HARD_STOP = Number(E('CLAUDE_HARD_STOP_USD', 90));\nconst results = $input.all().map(i => i.json);\nconst u = JSON.parse(JSON.stringify($('Plan call').first().json.usage_before));\nconst alerts = [];\nfor (const r of results) {\n  const g = r._gateway;\n  if (g.mode === 'live') {\n    u.spent_usd = Number(((u.spent_usd || 0) + g.cost_usd).toFixed(6)); u.calls = (u.calls || 0) + 1; u.day_calls = (u.day_calls || 0) + 1;\n    u.by_task[g.task] = u.by_task[g.task] || { calls: 0, usd: 0 };\n    u.by_task[g.task].calls++; u.by_task[g.task].usd = Number((u.by_task[g.task].usd + g.cost_usd).toFixed(6));\n    u.by_model[g.model] = Number(((u.by_model[g.model] || 0) + g.cost_usd).toFixed(6));\n    if (g.error) alerts.push(`:warning: Claude ${g.task} (${g.model}) failed: ${g.error}`);\n  } else if (g.mode === 'mock') u.mock_calls = (u.mock_calls || 0) + 1;\n  else if (g.mode === 'skip') { continue; }\n  else { u.blocked_calls = (u.blocked_calls || 0) + 1; if (g.mode === 'blocked') alerts.push(`:octagonal_sign: Claude call blocked for ${g.task}: ${g.error}`); }\n  u.recent = [{ t: new Date().toISOString(), task: g.task, mode: g.mode, model: g.model, usd: g.cost_usd, ok: g.ok }, ...(u.recent || [])].slice(0, 50);\n}\nu.updated = new Date().toISOString();\nfor (const pct of [50, 80]) {\n  if ((u.spent_usd || 0) >= CAP * pct / 100 && !(u.alerts_sent || []).includes(pct)) {\n    u.alerts_sent = [...(u.alerts_sent || []), pct];\n    alerts.push(`:money_with_wings: Claude API spend passed ${pct}% of the $${CAP} monthly budget: $${u.spent_usd.toFixed(2)} so far. Hard stop at $${HARD_STOP}.`);\n  }\n}\n// Only one blocked alert per day, so Slack isn't flooded.\nconst blockedKey = 'blocked-' + (u.day || '');\nconst filtered = alerts.filter(a => !a.includes('blocked for') || !(u.alerts_sent || []).includes(blockedKey));\nif (filtered.length !== alerts.length || alerts.some(a => a.includes('blocked for'))) u.alerts_sent = [...new Set([...(u.alerts_sent || []), blockedKey])];\nreturn [{ json: { usage: u, results, alert_text: filtered.join('\\n') } }];\n"
+      },
+      "id": "9f3617f9-31a7-498a-9782-2dd34c2ce3bf",
+      "name": "Update usage",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{ json: $json.usage }];"
+      },
+      "id": "8b27f294-0e29-42f3-9d53-df934a597445",
+      "name": "Usage only",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1760,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "toJson",
+        "mode": "each",
+        "options": {
+          "fileName": "claude-usage.json",
+          "format": true
+        }
+      },
+      "id": "42cde1d4-67f6-4954-8d05-7e6ff35d57c1",
+      "name": "Usage to file",
+      "type": "n8n-nodes-base.convertToFile",
+      "typeVersion": 1.1,
+      "position": [
+        1980,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "write",
+        "fileName": "/home/node/.n8n-files/claude-usage.json",
+        "options": {}
+      },
+      "id": "2f7d74f8-c77a-4d01-b73b-ddfc1ba93401",
+      "name": "Usage save",
+      "type": "n8n-nodes-base.readWriteFile",
+      "typeVersion": 1,
+      "position": [
+        2200,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "7bb6405c-1e5e-4982-bd36-e5a135a0a4dd",
+              "leftValue": "={{ $('Update usage').first().json.alert_text }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "8110ce5f-c462-4e19-81ad-8e16df2442fe",
+      "name": "Alert?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        2420,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.SLACK_ALERT_WEBHOOK_URL || 'http://localhost:9/no-slack-webhook-set' }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ text: $('Update usage').first().json.alert_text }) }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "b83bd71c-5249-4e56-97f4-16390b6da96e",
+      "name": "Slack alert",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2640,
+        -120
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "return $('Update usage').first().json.results.map(r => ({ json: r }));"
+      },
+      "id": "f6514e2a-f412-4100-8645-6176e38014db",
+      "name": "Return answers",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2860,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "When called": {
+      "main": [
+        [
+          {
+            "node": "Read usage",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read usage": {
+      "main": [
+        [
+          {
+            "node": "Parse usage",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse usage": {
+      "main": [
+        [
+          {
+            "node": "Plan call",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Plan call": {
+      "main": [
+        [
+          {
+            "node": "Live?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Live?": {
+      "main": [
+        [
+          {
+            "node": "Call Claude API",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Mock or blocked answer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Call Claude API": {
+      "main": [
+        [
+          {
+            "node": "Read live answer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read live answer": {
+      "main": [
+        [
+          {
+            "node": "Update usage",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mock or blocked answer": {
+      "main": [
+        [
+          {
+            "node": "Update usage",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update usage": {
+      "main": [
+        [
+          {
+            "node": "Usage only",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Usage only": {
+      "main": [
+        [
+          {
+            "node": "Usage to file",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Usage to file": {
+      "main": [
+        [
+          {
+            "node": "Usage save",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Usage save": {
+      "main": [
+        [
+          {
+            "node": "Alert?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Alert?": {
+      "main": [
+        [
+          {
+            "node": "Slack alert",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Return answers",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack alert": {
+      "main": [
+        [
+          {
+            "node": "Return answers",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Europe/London",
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "id": "DrozzGateway0001"
+}

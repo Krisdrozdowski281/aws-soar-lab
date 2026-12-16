@@ -1,0 +1,110 @@
+{
+  "version": "0",
+  "id": "e1f2a3b4-01a7-4c5d-8e9f-01a7c9e2b4d6",
+  "detail-type": "GuardDuty Finding",
+  "source": "aws.guardduty",
+  "account": "111122223333",
+  "time": "2026-12-14T21:55:42.000Z",
+  "region": "eu-west-2",
+  "resources": [],
+  "detail": {
+    "schemaVersion": "2.0",
+    "accountId": "111122223333",
+    "region": "eu-west-2",
+    "partition": "aws",
+    "id": "01a7c9e2b4d6f8a0c2e4b6d8f0a1c3e5",
+    "arn": "arn:aws:guardduty:eu-west-2:111122223333:detector/12abc34d567e8fa901bc2d34e56789f0/finding/01a7c9e2b4d6f8a0c2e4b6d8f0a1c3e5",
+    "type": "UnauthorizedAccess:EC2/SSHBruteForce",
+    "resource": {
+      "resourceType": "Instance",
+      "instanceDetails": {
+        "instanceId": "i-0a1b2c3d4e5f67890",
+        "instanceType": "t3.micro",
+        "launchTime": "2026-12-10T09:00:00.000Z",
+        "platform": null,
+        "productCodes": [],
+        "networkInterfaces": [
+          {
+            "networkInterfaceId": "eni-0abc1234def567890",
+            "privateIpAddress": "10.20.1.15",
+            "subnetId": "subnet-0abc1234",
+            "vpcId": "vpc-0abc1234",
+            "securityGroups": [
+              {
+                "groupName": "soar-lab-web",
+                "groupId": "sg-0aaa1111bbb22222c"
+              }
+            ],
+            "publicIp": null
+          }
+        ],
+        "tags": [
+          {
+            "key": "Name",
+            "value": "soar-lab-target"
+          },
+          {
+            "key": "soar-lab",
+            "value": "true"
+          }
+        ],
+        "instanceState": "running",
+        "availabilityZone": "eu-west-2a",
+        "imageId": "ami-0abc1234def567890"
+      }
+    },
+    "service": {
+      "serviceName": "guardduty",
+      "detectorId": "12abc34d567e8fa901bc2d34e56789f0",
+      "action": {
+        "actionType": "NETWORK_CONNECTION",
+        "networkConnectionAction": {
+          "connectionDirection": "INBOUND",
+          "remoteIpDetails": {
+            "ipAddressV4": "198.51.100.23",
+            "organization": {
+              "asn": "64496",
+              "asnOrg": "Example Cloud",
+              "isp": "Example Cloud",
+              "org": "Example Cloud"
+            },
+            "country": {
+              "countryName": "China"
+            },
+            "city": {
+              "cityName": "Unknown"
+            },
+            "geoLocation": {
+              "lat": 0,
+              "lon": 0
+            }
+          },
+          "remotePortDetails": {
+            "port": 51234,
+            "portName": "Unknown"
+          },
+          "localPortDetails": {
+            "port": 22,
+            "portName": "Unknown"
+          },
+          "protocol": "TCP",
+          "blocked": false
+        }
+      },
+      "resourceRole": "TARGET",
+      "additionalInfo": {
+        "value": "{}",
+        "type": "default"
+      },
+      "eventFirstSeen": "2026-12-14T21:40:11.000Z",
+      "eventLastSeen": "2026-12-14T21:55:42.000Z",
+      "archived": false,
+      "count": 47
+    },
+    "severity": 2,
+    "createdAt": "2026-12-14T21:40:11.000Z",
+    "updatedAt": "2026-12-14T21:55:42.000Z",
+    "title": "198.51.100.23 is performing SSH brute force attacks against i-0a1b2c3d4e5f67890.",
+    "description": "198.51.100.23 is performing SSH brute force attacks against i-0a1b2c3d4e5f67890. Brute force attacks are used to gain unauthorized access to your instance by guessing the SSH password."
+  }
+}

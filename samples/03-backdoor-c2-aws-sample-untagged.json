@@ -1,0 +1,107 @@
+{
+  "version": "0",
+  "id": "e1f2a3b4-03c9-4c5d-8e9f-03c9e1a4d6f8",
+  "detail-type": "GuardDuty Finding",
+  "source": "aws.guardduty",
+  "account": "111122223333",
+  "time": "2026-12-14T21:55:42.000Z",
+  "region": "eu-west-2",
+  "resources": [],
+  "detail": {
+    "schemaVersion": "2.0",
+    "accountId": "111122223333",
+    "region": "eu-west-2",
+    "partition": "aws",
+    "id": "03c9e1a4d6f8b0c2e4a6d8f0b2c3e5a7",
+    "arn": "arn:aws:guardduty:eu-west-2:111122223333:detector/12abc34d567e8fa901bc2d34e56789f0/finding/03c9e1a4d6f8b0c2e4a6d8f0b2c3e5a7",
+    "type": "Backdoor:EC2/C&CActivity.B",
+    "resource": {
+      "resourceType": "Instance",
+      "instanceDetails": {
+        "instanceId": "i-99999999",
+        "instanceType": "t3.micro",
+        "launchTime": "2026-12-10T09:00:00.000Z",
+        "platform": null,
+        "productCodes": [],
+        "networkInterfaces": [
+          {
+            "networkInterfaceId": "eni-0abc1234def567890",
+            "privateIpAddress": "10.20.1.15",
+            "subnetId": "subnet-0abc1234",
+            "vpcId": "vpc-0abc1234",
+            "securityGroups": [
+              {
+                "groupName": "soar-lab-web",
+                "groupId": "sg-0aaa1111bbb22222c"
+              }
+            ],
+            "publicIp": null
+          }
+        ],
+        "tags": [
+          {
+            "key": "GeneratedFindingInstaceTag1",
+            "value": "GeneratedFindingInstaceValue1"
+          }
+        ],
+        "instanceState": "running",
+        "availabilityZone": "eu-west-2a",
+        "imageId": "ami-99999999"
+      }
+    },
+    "service": {
+      "serviceName": "guardduty",
+      "detectorId": "12abc34d567e8fa901bc2d34e56789f0",
+      "action": {
+        "actionType": "NETWORK_CONNECTION",
+        "networkConnectionAction": {
+          "connectionDirection": "OUTBOUND",
+          "remoteIpDetails": {
+            "ipAddressV4": "198.51.100.0",
+            "organization": {
+              "asn": "64496",
+              "asnOrg": "GeneratedFindingORG",
+              "isp": "GeneratedFindingORG",
+              "org": "GeneratedFindingORG"
+            },
+            "country": {
+              "countryName": "GeneratedFindingCountryName"
+            },
+            "city": {
+              "cityName": "Unknown"
+            },
+            "geoLocation": {
+              "lat": 0,
+              "lon": 0
+            }
+          },
+          "remotePortDetails": {
+            "port": 80,
+            "portName": "HTTP"
+          },
+          "localPortDetails": {
+            "port": 39677,
+            "portName": "Unknown"
+          },
+          "protocol": "TCP",
+          "blocked": false
+        }
+      },
+      "resourceRole": "TARGET",
+      "additionalInfo": {
+        "sample": true,
+        "value": "{\"sample\":true}",
+        "type": "default"
+      },
+      "eventFirstSeen": "2026-12-14T21:40:11.000Z",
+      "eventLastSeen": "2026-12-14T21:55:42.000Z",
+      "archived": false,
+      "count": 1
+    },
+    "severity": 8,
+    "createdAt": "2026-12-14T21:40:11.000Z",
+    "updatedAt": "2026-12-14T21:55:42.000Z",
+    "title": "[SAMPLE] EC2 instance i-99999999 is querying an IP address associated with a known command and control server.",
+    "description": "EC2 instance i-99999999 is communicating with IP address 198.51.100.0 that is associated with a known command and control server."
+  }
+}

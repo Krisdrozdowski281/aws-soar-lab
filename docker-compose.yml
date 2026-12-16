@@ -1,0 +1,33 @@
+# AWS SOAR Lab: its own n8n, separate from every other n8n on this PC.
+# Start: start-soar.cmd   Editor: http://localhost:5679
+name: aws-soar-lab
+
+services:
+  n8n:
+    image: n8nio/n8n:2.49.9            # pinned; bump on purpose
+    container_name: soar-n8n
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:5679:5678"          # only reachable from this PC
+    env_file: .env
+    extra_hosts:
+      - "host.docker.internal:host-gateway"   # only used by the local test stand-ins
+    environment:
+      GENERIC_TIMEZONE: Europe/London
+      TZ: Europe/London
+      N8N_EDITOR_BASE_URL: http://localhost:5679/
+      WEBHOOK_URL: http://localhost:5679/
+      N8N_BLOCK_ENV_ACCESS_IN_NODE: "false"     # workflows read their settings from .env
+      N8N_RESTRICT_FILE_ACCESS_TO: "/home/node/.n8n-files"
+      N8N_RUNNERS_TASK_TIMEOUT: "300"
+      N8N_DIAGNOSTICS_ENABLED: "false"
+      N8N_PERSONALIZATION_ENABLED: "false"
+      EXECUTIONS_DATA_PRUNE: "true"
+      EXECUTIONS_DATA_MAX_AGE: "336"
+    volumes:
+      - soar_n8n_data:/home/node/.n8n
+      - ./data:/home/node/.n8n-files            # audit-log.jsonl, claude-usage.json
+      - ./workflows:/workflows:ro
+
+volumes:
+  soar_n8n_data:

@@ -1,0 +1,192 @@
+{
+  "name": "SOAR 9 · Error alert",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## SOAR 9 · Error alert\nRuns when workflow 1 or 2 fails. Writes one line to `data/error-log.jsonl` and tells Slack if `SLACK_WEBHOOK_URL` is set. A SOAR that fails silently is worse than no SOAR.",
+        "height": 170,
+        "width": 560
+      },
+      "id": "9d3079d6-e7c5-54a0-8f65-0e2138a941d3",
+      "name": "Note 0",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -80,
+        -260
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "6052b277-9cd8-5c33-a479-5e401c998405",
+      "name": "On workflow error",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// SOAR · a failed run must never be silent: one line to the error log, and Slack if configured.\nconst E = (k, d) => { try { const v = $env[k]; return (v === undefined || v === '') ? d : v; } catch (e) { return d; } };\nconst e = $input.first().json || {};\nconst x = e.execution || {}, w = e.workflow || {};\nconst rec = { at: new Date().toISOString(), workflow: w.name || null, execution_id: x.id || null, node: x.lastNodeExecuted || null,\n  message: String((x.error && x.error.message) || (e.trigger && e.trigger.error && e.trigger.error.message) || 'unknown error').slice(0, 500) };\nreturn [{ json: { line: JSON.stringify(rec) + '\\n', slack_live: !!E('SLACK_WEBHOOK_URL', ''),\n  slack_payload: { text: `:x: SOAR workflow failed at *${String(rec.node || '?').replace(/[<>&]/g, '')}*: ${rec.message.replace(/[<>&]/g, '')} (execution ${rec.execution_id})` } } }];\n"
+      },
+      "id": "46e12689-4b53-55bb-b414-15382fdd00be",
+      "name": "Describe error",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "toText",
+        "sourceProperty": "line",
+        "options": {
+          "fileName": "error-line.txt"
+        }
+      },
+      "id": "46b102bb-320d-5fe1-9a64-575e81cf545b",
+      "name": "Line to file",
+      "type": "n8n-nodes-base.convertToFile",
+      "typeVersion": 1.1,
+      "position": [
+        440,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "write",
+        "fileName": "/home/node/.n8n-files/error-log.jsonl",
+        "options": {
+          "append": true
+        }
+      },
+      "id": "929a694f-4536-5ffc-bcf8-a65d1d17a9cc",
+      "name": "Append error log",
+      "type": "n8n-nodes-base.readWriteFile",
+      "typeVersion": 1,
+      "position": [
+        660,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "11803e46-94b9-52c5-9086-828b499f0d06",
+              "leftValue": "={{ String($json.slack_live) }}",
+              "rightValue": "true",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "d1a2ecb7-ae45-504d-8471-6a4d1fbce2ce",
+      "name": "Slack configured?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        440,
+        -100
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.SLACK_WEBHOOK_URL }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.slack_payload) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "9a4f947a-1645-5c29-8057-888fd57ba062",
+      "name": "Slack: error alert",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        660,
+        -100
+      ],
+      "onError": "continueRegularOutput"
+    }
+  ],
+  "connections": {
+    "On workflow error": {
+      "main": [
+        [
+          {
+            "node": "Describe error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Describe error": {
+      "main": [
+        [
+          {
+            "node": "Line to file",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Slack configured?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Line to file": {
+      "main": [
+        [
+          {
+            "node": "Append error log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack configured?": {
+      "main": [
+        [
+          {
+            "node": "Slack: error alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Europe/London"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "id": "SoarErrors000009"
+}

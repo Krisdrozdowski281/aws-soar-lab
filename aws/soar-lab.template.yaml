@@ -1,0 +1,243 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  AWS SOAR lab. GuardDuty findings -> EventBridge -> SQS -> (n8n on a private PC pulls them) ->
+  containment Lambda (quarantine security group + EBS snapshots) and a DynamoDB audit table.
+  Everything that can change an instance is limited to resources tagged soar-lab=true.
+  Delete the stack to remove it all (see teardown.cmd).
+
+Parameters:
+  EnableGuardDuty:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+    Description: Set false if this account and region already has a GuardDuty detector (only one is allowed).
+  CreateLabInstance:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+    Description: One t3.micro with no public IP and no inbound access, used as the isolation target.
+  LatestAmi:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+
+Conditions:
+  WithGuardDuty: !Equals [!Ref EnableGuardDuty, "true"]
+  WithInstance: !Equals [!Ref CreateLabInstance, "true"]
+
+Resources:
+  # ---------- detection ----------
+  Detector:
+    Type: AWS::GuardDuty::Detector
+    Condition: WithGuardDuty
+    Properties:
+      Enable: true
+      FindingPublishingFrequency: FIFTEEN_MINUTES
+
+  # ---------- alert pipeline: EventBridge -> SQS ----------
+  FindingsDlq:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: soar-lab-findings-dlq
+      MessageRetentionPeriod: 1209600
+      SqsManagedSseEnabled: true
+  FindingsQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: soar-lab-findings
+      MessageRetentionPeriod: 345600
+      VisibilityTimeout: 120
+      SqsManagedSseEnabled: true
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt FindingsDlq.Arn
+        maxReceiveCount: 3
+  FindingsRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: soar-lab-guardduty-findings
+      Description: Every GuardDuty finding goes to the SOAR queue
+      EventPattern:
+        source: [aws.guardduty]
+        detail-type: [GuardDuty Finding]
+      Targets:
+        - Id: soar-queue
+          Arn: !GetAtt FindingsQueue.Arn
+  FindingsQueuePolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues: [!Ref FindingsQueue]
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: OnlyThisRuleMaySend
+            Effect: Allow
+            Principal: { Service: events.amazonaws.com }
+            Action: sqs:SendMessage
+            Resource: !GetAtt FindingsQueue.Arn
+            Condition:
+              ArnEquals: { "aws:SourceArn": !GetAtt FindingsRule.Arn }
+
+  # ---------- audit ----------
+  IncidentsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: soar-lab-incidents
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions: [{ AttributeName: incident_id, AttributeType: S }]
+      KeySchema: [{ AttributeName: incident_id, KeyType: HASH }]
+      TimeToLiveSpecification: { AttributeName: expires_at, Enabled: true }
+
+  # ---------- lab network: private, no internet gateway ----------
+  LabVpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.77.0.0/24
+      Tags: [{ Key: Name, Value: soar-lab }]
+  LabSubnet:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref LabVpc
+      CidrBlock: 10.77.0.0/26
+      MapPublicIpOnLaunch: false
+      Tags: [{ Key: Name, Value: soar-lab-private }]
+  LabInstanceSg:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupName: soar-lab-web
+      GroupDescription: Normal group of the lab instance (no inbound rules)
+      VpcId: !Ref LabVpc
+  QuarantineSg:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupName: quarantine-sg
+      GroupDescription: Isolation group. No inbound rules, and outbound limited to nowhere.
+      VpcId: !Ref LabVpc
+      # A security group with no egress rule gets "allow all" by default, so pin egress to loopback only.
+      SecurityGroupEgress:
+        - { IpProtocol: "-1", CidrIp: 127.0.0.1/32, Description: deny all outbound }
+      Tags: [{ Key: Name, Value: quarantine-sg }]
+  LabInstance:
+    Type: AWS::EC2::Instance
+    Condition: WithInstance
+    Properties:
+      ImageId: !Ref LatestAmi
+      InstanceType: t3.micro
+      SubnetId: !Ref LabSubnet
+      SecurityGroupIds: [!Ref LabInstanceSg]
+      PropagateTagsToVolumeOnCreation: true
+      MetadataOptions: { HttpTokens: required }
+      Tags:
+        - { Key: Name, Value: soar-lab-target }
+        - { Key: soar-lab, Value: "true" }
+
+  # ---------- containment Lambda ----------
+  ResponderRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: soar-lab-responder-role
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - { Effect: Allow, Principal: { Service: lambda.amazonaws.com }, Action: sts:AssumeRole }
+      Policies:
+        - PolicyName: soar-lab-responder
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: Logs
+                Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/soar-lab-responder:*
+              - Sid: ReadInstances          # Describe calls do not support resource-level limits
+                Effect: Allow
+                Action: ec2:DescribeInstances
+                Resource: "*"
+              - Sid: IsolateOnlyLabInstances
+                Effect: Allow
+                Action: [ec2:ModifyInstanceAttribute, ec2:CreateTags]
+                Resource: !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/*
+                Condition:
+                  StringEquals: { "aws:ResourceTag/soar-lab": "true" }
+              - Sid: OnlyIntoTheQuarantineGroup
+                Effect: Allow
+                Action: ec2:ModifyInstanceAttribute
+                Resource: !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:security-group/${QuarantineSg}
+              - Sid: SnapshotOnlyLabVolumes
+                Effect: Allow
+                Action: ec2:CreateSnapshot
+                Resource: !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:volume/*
+                Condition:
+                  StringEquals: { "aws:ResourceTag/soar-lab": "true" }
+              - Sid: SnapshotsMustCarryTheLabTag
+                Effect: Allow
+                Action: ec2:CreateSnapshot
+                Resource: !Sub arn:${AWS::Partition}:ec2:${AWS::Region}::snapshot/*
+                Condition:
+                  StringEquals: { "aws:RequestTag/soar-lab": "true" }
+              - Sid: TagSnapshotsOnlyWhenCreatingThem
+                Effect: Allow
+                Action: ec2:CreateTags
+                Resource: !Sub arn:${AWS::Partition}:ec2:${AWS::Region}::snapshot/*
+                Condition:
+                  StringEquals: { "ec2:CreateAction": CreateSnapshot }
+  ResponderLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /aws/lambda/soar-lab-responder
+      RetentionInDays: 14
+  Responder:
+    Type: AWS::Lambda::Function
+    DependsOn: ResponderLogs
+    Properties:
+      FunctionName: soar-lab-responder
+      Description: Isolates a soar-lab instance in the quarantine security group and snapshots its volumes
+      Runtime: python3.13
+      Handler: index.handler
+      Timeout: 60
+      MemorySize: 128
+      Role: !GetAtt ResponderRole.Arn
+      Environment:
+        Variables:
+          QUARANTINE_SG_ID: !Ref QuarantineSg
+      Code:
+        ZipFile: |
+__LAMBDA_CODE__
+
+  # ---------- the identity n8n uses: three narrow permissions, no EC2 at all ----------
+  N8nUser:
+    Type: AWS::IAM::User
+    Properties:
+      UserName: soar-lab-n8n
+      Policies:
+        - PolicyName: soar-lab-n8n
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: ReadFindingsQueue
+                Effect: Allow
+                Action: [sqs:ReceiveMessage, sqs:DeleteMessage]
+                Resource: !GetAtt FindingsQueue.Arn
+              - Sid: InvokeResponder
+                Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !GetAtt Responder.Arn
+              - Sid: WriteAuditItems
+                Effect: Allow
+                Action: dynamodb:PutItem
+                Resource: !GetAtt IncidentsTable.Arn
+
+Outputs:
+  QueueUrl:
+    Description: Put this in .env as SOAR_SQS_QUEUE_URL
+    Value: !Ref FindingsQueue
+  LabInstanceId:
+    Condition: WithInstance
+    Description: Put this in .env as SOAR_LAB_INSTANCE_ID
+    Value: !Ref LabInstance
+  QuarantineSgId:
+    Value: !Ref QuarantineSg
+  DetectorId:
+    Condition: WithGuardDuty
+    Value: !Ref Detector
+  N8nUserName:
+    Description: Create ONE access key for this user and store it only in the n8n credential
+    Value: !Ref N8nUser

@@ -1,0 +1,276 @@
+{
+  "name": "SOAR 2 · SQS intake (Stage B)",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## SOAR 2 · SQS intake (Stage B, leave unpublished in Stage A)\nEventBridge puts every GuardDuty finding on an SQS queue. This workflow collects them once a minute and posts each one to workflow 1. **Nothing on this PC is reachable from the internet:** n8n only makes outbound calls.\n\nA message is deleted only after workflow 1 answers `processed` or `duplicate`. Anything else stays on the queue and, after 3 tries, moves to the dead-letter queue.\n\nNeeds: the `AWS SOAR lab` credential and `SOAR_SQS_QUEUE_URL` in `.env`.",
+        "height": 290,
+        "width": 640
+      },
+      "id": "e10818be-8948-5d95-97ff-440c3ff558fa",
+      "name": "Note 0",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -80,
+        -380
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 1
+            }
+          ]
+        }
+      },
+      "id": "230a85d1-b87c-5eb5-b6c6-b0d51dae0fae",
+      "name": "Every minute",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'https://sqs.' + ($env.SOAR_AWS_REGION || 'eu-west-2') + '.amazonaws.com/' }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "aws",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Amz-Target",
+              "value": "AmazonSQS.ReceiveMessage"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/x-amz-json-1.0",
+        "body": "={{ JSON.stringify({ QueueUrl: $env.SOAR_SQS_QUEUE_URL, MaxNumberOfMessages: 10, WaitTimeSeconds: 10, VisibilityTimeout: 120 }) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "81e5d5d4-5ef6-5439-b805-ffe1b6e34b76",
+      "name": "SQS: receive",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        220,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "jsCode": "// SQS intake · one item per queue message. The message body is the EventBridge event.\nconst r = $input.first().json || {};\nreturn (r.Messages || []).map(m => ({ json: { message_id: m.MessageId, receipt_handle: m.ReceiptHandle, body: m.Body } }));\n"
+      },
+      "id": "fa419c18-c771-593a-901b-b7f38e2a803a",
+      "name": "One item per message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://127.0.0.1:5678/webhook/soar-guardduty",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Soar-Secret",
+              "value": "={{ $env.SOAR_WEBHOOK_SECRET }}"
+            },
+            {
+              "name": "X-Soar-Via",
+              "value": "sqs"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ $json.body }}",
+        "options": {
+          "timeout": 120000
+        }
+      },
+      "id": "a8722c68-4f44-5170-847c-3d29b834ea39",
+      "name": "Hand to workflow 1",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        660,
+        0
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "cc872c1c-5287-517f-bc5c-ba9e7cbe37fc",
+              "leftValue": "={{ ['processed', 'duplicate'].includes($json.status) ? 'yes' : 'no' }}",
+              "rightValue": "yes",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "6664f353-1d07-5ab3-82e9-22a846c2a52e",
+      "name": "Handled?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        880,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'https://sqs.' + ($env.SOAR_AWS_REGION || 'eu-west-2') + '.amazonaws.com/' }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "aws",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Amz-Target",
+              "value": "AmazonSQS.DeleteMessage"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/x-amz-json-1.0",
+        "body": "={{ JSON.stringify({ QueueUrl: $env.SOAR_SQS_QUEUE_URL, ReceiptHandle: $('One item per message').item.json.receipt_handle }) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "787b644a-22b1-5871-98a1-bde8002a8c39",
+      "name": "SQS: delete message",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1100,
+        -80
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {},
+      "id": "5754f817-7b35-55fa-b982-170d187eafc0",
+      "name": "Left on queue for retry",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1100,
+        120
+      ]
+    }
+  ],
+  "connections": {
+    "Every minute": {
+      "main": [
+        [
+          {
+            "node": "SQS: receive",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "SQS: receive": {
+      "main": [
+        [
+          {
+            "node": "One item per message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per message": {
+      "main": [
+        [
+          {
+            "node": "Hand to workflow 1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Hand to workflow 1": {
+      "main": [
+        [
+          {
+            "node": "Handled?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Handled?": {
+      "main": [
+        [
+          {
+            "node": "SQS: delete message",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Left on queue for retry",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Europe/London",
+    "errorWorkflow": "SoarErrors000009"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "id": "SoarSqsIntake002"
+}
